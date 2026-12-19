@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 import argparse
 import os
 import socket
@@ -7,13 +8,30 @@ import sys
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from dotenv import load_dotenv
 
-SERVER_IP = "127.0.0.1"  
-SERVER_PORT = 5001
-SECRET_KEY = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
 NONCE_LEN = 12
 
-aesgcm = AESGCM(SECRET_KEY)
+
+def port_type(value):
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be 1-65535")
+    return port
+
+
+def load_key(env_file):
+    load_dotenv(env_file)  # real environment variables take precedence
+    key_hex = os.environ.get("SECRET_KEY", "").strip()
+    if not key_hex:
+        sys.exit(f"Error: SECRET_KEY not found (looked in {env_file} and environment).")
+    try:
+        key = bytes.fromhex(key_hex)
+    except ValueError:
+        sys.exit("Error: SECRET_KEY must be a hex string.")
+    if len(key) != 16:
+        sys.exit("Error: SECRET_KEY must be 32 hex characters (16 bytes) for AES-128.")
+    return key
 
 
 def recv_exact(sock, n):
@@ -29,15 +47,19 @@ def recv_exact(sock, n):
 def main():
     parser = argparse.ArgumentParser(description="Send an encrypted OTP to the server.")
     parser.add_argument("otp", help="OTP / code to send")
+    parser.add_argument("--host", default="127.0.0.1", help="server IP (default: 127.0.0.1)")
+    parser.add_argument("--port", type=port_type, default=5001, help="server port (default: 5001)")
+    parser.add_argument("--env-file", default=".env", help="env file holding SECRET_KEY (default: .env)")
     args = parser.parse_args()
 
-    nonce = os.urandom(NONCE_LEN)  
+    aesgcm = AESGCM(load_key(args.env_file))
+
+    nonce = os.urandom(NONCE_LEN)  # fresh random nonce per message
     payload = nonce + aesgcm.encrypt(nonce, args.otp.encode(), None)
 
     try:
-        with socket.create_connection((SERVER_IP, SERVER_PORT), timeout=5) as s:
+        with socket.create_connection((args.host, args.port), timeout=5) as s:
             s.sendall(struct.pack("!H", len(payload)) + payload)
-
             (length,) = struct.unpack("!H", recv_exact(s, 2))
             if length <= NONCE_LEN:
                 raise ValueError("response too short")

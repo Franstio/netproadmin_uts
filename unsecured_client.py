@@ -4,17 +4,23 @@ import argparse
 import socket
 import sys
 
-SERVER_IP = "127.0.0.1" 
-SERVER_PORT = 5000
+
+def port_type(value):
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be 1-65535")
+    return port
 
 
 def main():
     parser = argparse.ArgumentParser(description="Send an OTP to the server.")
     parser.add_argument("otp", help="OTP / code to send")
+    parser.add_argument("--host", default="127.0.0.1", help="server IP (default: 127.0.0.1)")
+    parser.add_argument("--port", type=port_type, default=5000, help="server port (default: 5000)")
     args = parser.parse_args()
 
     try:
-        with socket.create_connection((SERVER_IP, SERVER_PORT), timeout=5) as s:
+        with socket.create_connection((args.host, args.port), timeout=5) as s:
             s.sendall((args.otp + "\n").encode())
             data = b""
             while not data.endswith(b"\n"):
