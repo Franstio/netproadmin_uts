@@ -5,12 +5,15 @@ import os
 import socket
 import struct
 import sys
+import time
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from dotenv import load_dotenv
 
 NONCE_LEN = 12
+AAD_FMT = "!QI"  # 8-byte unix timestamp + 4-byte sequence number
+AAD_LEN = struct.calcsize(AAD_FMT)
 
 
 def port_type(value):
@@ -45,8 +48,9 @@ def recv_exact(sock, n):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Send an encrypted OTP to the server.")
+    parser = argparse.ArgumentParser(description="Send an encrypted OTP (AES-128-GCM + AAD) to the server.")
     parser.add_argument("otp", help="OTP / code to send")
+    parser.add_argument("--seq", type=int, default=1, help="message sequence number (default: 1)")
     parser.add_argument("--host", default="127.0.0.1", help="server IP (default: 127.0.0.1)")
     parser.add_argument("--port", type=port_type, default=5001, help="server port (default: 5001)")
     parser.add_argument("--env-file", default=".env", help="env file holding SECRET_KEY (default: .env)")
@@ -54,22 +58,28 @@ def main():
 
     aesgcm = AESGCM(load_key(args.env_file))
 
+    ts = int(time.time())
+    aad = struct.pack(AAD_FMT, ts, args.seq)
     nonce = os.urandom(NONCE_LEN)  # fresh random nonce per message
-    payload = nonce + aesgcm.encrypt(nonce, args.otp.encode(), None)
+    payload = aad + nonce + aesgcm.encrypt(nonce, args.otp.encode(), aad)
 
     try:
         with socket.create_connection((args.host, args.port), timeout=5) as s:
             s.sendall(struct.pack("!H", len(payload)) + payload)
             (length,) = struct.unpack("!H", recv_exact(s, 2))
-            if length <= NONCE_LEN:
+            if length <= AAD_LEN + NONCE_LEN:
                 raise ValueError("response too short")
             msg = recv_exact(s, length)
     except (OSError, ValueError) as e:
         print(f"Connection error: {e}", file=sys.stderr)
         sys.exit(1)
 
+    resp_aad = msg[:AAD_LEN]
+    resp_nonce = msg[AAD_LEN:AAD_LEN + NONCE_LEN]
+    resp_ct = msg[AAD_LEN + NONCE_LEN:]
+
     try:
-        response = aesgcm.decrypt(msg[:NONCE_LEN], msg[NONCE_LEN:], None).decode()
+        response = aesgcm.decrypt(resp_nonce, resp_ct, resp_aad).decode()
     except InvalidTag:
         print("Failed to decrypt server response (bad key or tampered data)", file=sys.stderr)
         sys.exit(1)

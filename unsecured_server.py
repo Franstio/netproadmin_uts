@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 
 import argparse
+import json
 import logging
 import socket
 import threading
 
-VALID_OTPS = {"123456"} 
+VALID_OTPS = {"123456"}
 
 log = logging.getLogger("unsecured_server")
 
@@ -37,14 +38,29 @@ def handle_client(conn, addr):
                 if not chunk:
                     break
                 data += chunk
-            otp = data.decode().strip()
+            raw = data.decode().strip()
+            try:
+                msg = json.loads(raw)
+                otp = str(msg.get("otp", ""))
+                sent_at = str(msg.get("sent_at", "unknown"))
+            except json.JSONDecodeError:
+                otp = raw
+                sent_at = "unknown"
+
             if otp in VALID_OTPS:
                 conn.sendall(b"ok\n")
-                log.info("client_ip=%s client_port=%d payload=%r result=ok", addr[0], addr[1], otp)
+                log.info(
+                    "client_ip=%s client_port=%d sent_at=%r payload=%r result=ok",
+                    addr[0], addr[1], sent_at, otp,
+                )
             else:
-                conn.sendall(b"invalid\n")  # replied, but not logged
-        except Exception:
-            pass
+                conn.sendall(b"invalid\n")
+                log.info(
+                    "client_ip=%s client_port=%d sent_at=%r payload=%r result=invalid reason=wrong_otp",
+                    addr[0], addr[1], sent_at, otp,
+                )
+        except Exception as e:
+            log.info("client_ip=%s client_port=%d result=invalid reason=error(%s)", addr[0], addr[1], e)
 
 
 def main():
